@@ -7,6 +7,11 @@
  * rows still flagged dirty are upserted (clients → projects → entries). Pulling first
  * guarantees a stale local edit can never overwrite a newer server copy. Local numeric
  * ids never leave the device; relations are carried by the UUID `uid`.
+ *
+ * Pulled rows are applied in small batches, each in a short transaction on its own table, and the cursor is saved
+ * as it goes. A first sync or "Pull everything again" brings thousands of rows: applied in one transaction they
+ * blocked every read and write for minutes on a phone (the timer would not stop, an entry would not open), and
+ * an app closed half-way started over from the beginning the next time.
  */
 import { db, getSettings, SYNC_TABLES, updateSettings, type TimeTrackingDB } from '../db/schema'
 import type { Client, IncomeCategory, OtherIncome, Project, SyncTable, TimeEntry, RatePeriod, UpworkTransaction, UpworkTxType } from '../db/types'
@@ -14,6 +19,25 @@ import { INCOME_CATEGORIES } from '../db/income'
 import type { Remote, RemoteRow } from './remote'
 
 type SyncedRow = Client | Project | TimeEntry | UpworkTransaction | OtherIncome
+
+/** Rows applied per transaction: short enough that a tap waiting behind it is not noticed. */
+export const APPLY_BATCH = 200
+
+/** Let whatever queued up meanwhile (a tap, a screen reading its data) run before the next batch. */
+const breathe = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
+
+/**
+ * The cursor to store once `rows[0..end)` are applied, the rows being in `synced_at` order: the newest `synced_at`
+ * all of whose rows are in. A bulk write gives many rows the same `synced_at`; a cursor in the middle of such a
+ * group would skip the rest of it after an interruption, so the group counts only when complete.
+ */
+export function safeCursor(rows: { synced_at: string }[], end: number): string | undefined {
+  if (end <= 0) return undefined
+  const last = rows[end - 1].synced_at
+  if (end >= rows.length || rows[end].synced_at !== last) return last
+  for (let i = end - 2; i >= 0; i--) if (rows[i].synced_at !== last) return rows[i].synced_at
+  return undefined
+}
 
 export interface SyncResult {
   pushed: number
@@ -375,40 +399,62 @@ export class SyncEngine {
   }
 
   private async clearDirty(table: SyncTable, ids: number[]): Promise<void> {
-    await this.database.remoteTransaction(async () => {
-      for (const id of ids) await this.database.table(table).update(id, { dirty: 0 })
-    })
+    for (let i = 0; i < ids.length; i += APPLY_BATCH) {
+      const batch = ids.slice(i, i + APPLY_BATCH)
+      await this.database.remoteTransaction(() => this.database.table(table).where(':id').anyOf(batch).modify({ dirty: 0 }), [table])
+    }
   }
 
   private async pull(): Promise<number> {
     let applied = 0
     for (const table of SYNC_TABLES) {
       const cursor = (await getSettings(this.database)).sync?.cursors?.[table]
-      const rows = await this.remote.pullSince(table, cursor)
-      if (!rows.length) continue
-      applied += await this.apply(table, rows)
-      const settings = await getSettings(this.database)
-      const newest = rows.reduce((m, r) => (r.synced_at > m ? r.synced_at : m), cursor ?? '')
-      await updateSettings({ sync: { ...settings.sync, cursors: { ...settings.sync?.cursors, [table]: newest } } }, this.database)
+      // In synced_at order, so the cursor can follow the batches (a row edited while it was being pulled may
+      // arrive out of place).
+      const rows = (await this.remote.pullSince(table, cursor)).sort((a, b) => (a.synced_at < b.synced_at ? -1 : a.synced_at > b.synced_at ? 1 : 0))
+      let saved = cursor ?? ''
+      for (let start = 0; start < rows.length; start += APPLY_BATCH) {
+        const end = Math.min(start + APPLY_BATCH, rows.length)
+        applied += await this.apply(table, rows.slice(start, end))
+        const reached = safeCursor(rows, end)
+        if (reached && reached > saved) {
+          saved = reached
+          const settings = await getSettings(this.database)
+          await updateSettings({ sync: { ...settings.sync, cursors: { ...settings.sync?.cursors, [table]: saved } } }, this.database)
+        }
+        if (end < rows.length) await breathe()
+      }
     }
     return applied
   }
 
-  /** Apply pulled rows inside one transaction that bypasses the dirty-tracking hooks. */
-  private apply(table: SyncTable, rows: RemoteRow[]): Promise<number> {
+  /**
+   * Apply one batch of pulled rows in a transaction on its own table that bypasses the dirty-tracking hooks.
+   * Clients and projects are read before it, so entries being applied do not make those tables wait.
+   */
+  private async apply(table: SyncTable, rows: RemoteRow[]): Promise<number> {
     const d = this.database
+    const clientIdByUid = new Map((await d.clients.toArray()).map((c) => [c.uid!, c.id!]))
+    const projectIdByUid = table === 'entries' ? new Map((await d.projects.toArray()).map((p) => [p.uid!, p.id!])) : new Map<string, number>()
     return d.remoteTransaction(async () => {
       let n = 0
-      const clientIdByUid = new Map((await d.clients.toArray()).map((c) => [c.uid!, c.id!]))
-      const projectIdByUid = new Map((await d.projects.toArray()).map((p) => [p.uid!, p.id!]))
       // Rows deleted locally but not yet pushed must not be resurrected by the pull.
       const deletedLocally = new Set((await d.tombstones.where('table').equals(table).toArray()).map((t) => t.uid))
+      // One read for the whole batch instead of one per row.
+      const found = (await d.table(table).where('uid').anyOf(rows.map((r) => r.id)).toArray()) as SyncedRow[]
+      const existingByUid = new Map(found.map((e) => [e.uid!, e]))
+      // Entries, ledger rows and income are written together at the end of the batch (thousands of single writes
+      // are what makes a first pull slow); clients and projects one by one, since later rows need their new ids.
+      const bulk = table !== 'clients' && table !== 'projects'
+      const puts: object[] = []
+      const deletes: number[] = []
       for (const row of rows) {
         if (deletedLocally.has(row.id)) continue
-        const existing = (await d.table(table).where('uid').equals(row.id).first()) as SyncedRow | undefined
+        const existing = existingByUid.get(row.id)
         if (row.deleted_at) {
           if (existing) {
-            await d.table(table).delete(existing.id!)
+            if (bulk) deletes.push(existing.id!)
+            else await d.table(table).delete(existing.id!)
             n++
           }
           continue
@@ -434,7 +480,9 @@ export class SyncEngine {
           mapped = entryFromRemote(row, clientId, projectId)
         }
 
-        if (existing) {
+        if (bulk) {
+          puts.push(existing ? { ...mapped, id: existing.id } : mapped)
+        } else if (existing) {
           await d.table(table).put({ ...mapped, id: existing.id })
         } else if (table === 'clients' && 'name' in mapped) {
           // Same client created on two devices before syncing: merge by name instead of failing on the unique index.
@@ -452,7 +500,9 @@ export class SyncEngine {
         }
         n++
       }
+      if (deletes.length) await d.table(table).bulkDelete(deletes)
+      if (puts.length) await d.table(table).bulkPut(puts)
       return n
-    })
+    }, [table, 'tombstones'])
   }
 }

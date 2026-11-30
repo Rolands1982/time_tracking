@@ -246,12 +246,19 @@ export async function stopTimer(
   database: TimeTrackingDB = db,
   now: Date = new Date(),
 ): Promise<number | undefined> {
-  const s = await getSettings(database)
+  // Take the timer in one step, so a second Stop (a double tap, or a tap repeated because the first seemed to do
+  // nothing) finds no timer and records nothing instead of saving the same time twice.
+  const s = await database.transaction('rw', database.settings, async () => {
+    const current = await getSettings(database)
+    if (current.runningTimer) await database.settings.put({ ...current, runningTimer: undefined, id: 'app' })
+    return current
+  })
   const t = s.runningTimer
   if (!t) return undefined
   const started = new Date(t.startedAt)
   const rec = timerRecording(started, now)
-  const id = await addEntry(
+  const save = () =>
+    addEntry(
     {
       date: toIsoDate(rec.start),
       startTime: toHm(rec.start),
@@ -267,8 +274,13 @@ export async function stopTimer(
     },
     database,
   )
-  await updateSettings({ runningTimer: undefined }, database)
-  return id
+  try {
+    return await save()
+  } catch (err) {
+    // Not saved: put the timer back so the time is not lost.
+    await updateSettings({ runningTimer: t }, database)
+    throw err
+  }
 }
 
 // ---------------------------------------------------------------- reporting

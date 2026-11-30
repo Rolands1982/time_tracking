@@ -126,6 +126,27 @@ describe('entries', () => {
 })
 
 describe('timer', () => {
+  it('a second Stop while the first is saving records nothing', async () => {
+    const c = await findOrCreateClient('Acme', { defaultRate: 60 }, db)
+    await startTimer({ clientId: c.id!, comments: 'working' }, db)
+    const end = new Date(new Date((await getSettings(db)).runningTimer!.startedAt).getTime() + 30 * 60_000)
+    const ids = await Promise.all([stopTimer({ clientId: c.id!, hourlyRate: 60 }, db, end), stopTimer({ clientId: c.id!, hourlyRate: 60 }, db, end)])
+    expect(ids.filter((id) => id != null)).toHaveLength(1)
+    expect(await db.entries.count()).toBe(1)
+    expect((await getSettings(db)).runningTimer).toBeUndefined()
+  })
+
+  it('keeps the timer when the entry cannot be saved', async () => {
+    const c = await findOrCreateClient('Acme', { defaultRate: 60 }, db)
+    await startTimer({ clientId: c.id!, comments: 'working' }, db)
+    const original = db.entries.add.bind(db.entries)
+    db.entries.add = (() => Promise.reject(new Error('disk full'))) as never
+    await expect(stopTimer({ clientId: c.id!, hourlyRate: 60 }, db)).rejects.toThrow('disk full')
+    db.entries.add = original
+    expect((await getSettings(db)).runningTimer).toMatchObject({ comments: 'working' })
+    expect(await db.entries.count()).toBe(0)
+  })
+
   it('turns a running timer into an entry using the billing rules', async () => {
     const c = await findOrCreateClient('Acme', { defaultRate: 60 }, db)
     await startTimer({ clientId: c.id!, comments: 'working' }, db)

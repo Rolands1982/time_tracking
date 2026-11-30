@@ -121,9 +121,14 @@ export class TimeTrackingDB extends Dexie {
     }
   }
 
-  /** Run `fn` in a read-write transaction whose writes are not marked as local changes. */
-  async remoteTransaction<T>(fn: (tx: Transaction) => Promise<T>): Promise<T> {
-    return this.transaction('rw', [this.entries, this.clients, this.projects, this.settings, this.tombstones, this.upworkTransactions, this.otherIncome], async (tx) => {
+  /**
+   * Run `fn` in a read-write transaction whose writes are not marked as local changes. A read-write transaction
+   * makes everything else that touches its tables wait, so pass only the tables `fn` uses; without `tables` it
+   * covers all of them.
+   */
+  async remoteTransaction<T>(fn: (tx: Transaction) => Promise<T>, tables?: (SyncTable | 'tombstones' | 'settings')[]): Promise<T> {
+    const scope = tables ?? [...SYNC_TABLES, 'settings' as const, 'tombstones' as const]
+    return this.transaction('rw', scope, async (tx) => {
       REMOTE_TRANSACTIONS.add(tx)
       return fn(tx)
     })
@@ -178,8 +183,12 @@ export async function updateSettings(
   patch: Partial<Settings>,
   database: TimeTrackingDB = db,
 ): Promise<Settings> {
-  const current = await getSettings(database)
-  const next = { ...current, ...patch, id: 'app' as const }
-  await database.settings.put(next)
-  return next
+  // Read and write in one transaction: the sync saves its cursors here while the owner starts or stops the timer,
+  // and two interleaved read-then-write updates would drop one of the changes.
+  return database.transaction('rw', database.settings, async () => {
+    const current = await getSettings(database)
+    const next = { ...current, ...patch, id: 'app' as const }
+    await database.settings.put(next)
+    return next
+  })
 }
