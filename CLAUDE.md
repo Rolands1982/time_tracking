@@ -136,6 +136,13 @@ Conventions that matter:
   rewritten. `settings.roundingMode = 'exact'` stops deriving the columns for new records.
 - Automatic sync lives in `useSyncController()` mounted once by `<SyncProvider>` in `App.tsx`; screens read it
   with `useSync()`. Never mount the controller twice.
+- The sync must never hold the database for long: a read-write transaction makes every other read and write of its
+  tables wait (on a phone a full pull in one transaction froze the timer and the entry form for minutes). The
+  engine applies pulled rows `APPLY_BATCH` at a time, each batch in `remoteTransaction(fn, [table, 'tombstones'])`,
+  saves the cursor as it goes (`safeCursor()`: only up to a `synced_at` whose rows are all in, since a bulk write
+  shares one) and yields between batches. Keep new sync work in that shape. `updateSettings()` reads and writes in
+  one transaction, and `stopTimer()` takes the timer in one step, so concurrent taps and sync cannot lose or
+  double anything.
 - Every synced record has `uid` (UUID shared with the cloud) and `dirty`; local numeric `id`s never leave the
   device. Dexie hooks set these; writes made by the sync engine go through `db.remoteTransaction()` to bypass them.
 - Deleting a synced record must go through `db.deleteSynced()` so a tombstone is recorded. Restore and "delete all"

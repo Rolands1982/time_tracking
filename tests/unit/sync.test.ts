@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { TimeTrackingDB, getSettings } from '../../src/db/schema'
-import { addEntry, deleteEntry, findOrCreateClient, findOrCreateProject, setBilled, updateEntry } from '../../src/db/repo'
-import { SyncEngine } from '../../src/sync/engine'
+import { addEntry, deleteEntry, findOrCreateClient, findOrCreateProject, setBilled, startTimer, updateEntry } from '../../src/db/repo'
+import { APPLY_BATCH, safeCursor, SyncEngine } from '../../src/sync/engine'
 import { remoteTable, SupabaseRemote, type Remote, type RemoteRow } from '../../src/sync/remote'
 import type { SyncTable } from '../../src/db/types'
 import { createBackup, restoreBackup } from '../../src/lib/backup'
@@ -57,6 +57,100 @@ async function seed(dbx: TimeTrackingDB) {
   const id = await addEntry({ date: '2026-10-20', startTime: '09:00', endTime: '10:30', clientId: client.id!, projectId: project.id, hourlyRate: 50, comments: 'first', isBilled: false }, dbx)
   return { client, project, id }
 }
+
+describe('a large pull', () => {
+  /** Device a with one client and `count` entries, pushed to the cloud. */
+  async function cloudWith(count: number) {
+    const { client } = await seed(a)
+    for (let i = 1; i < count; i++) {
+      await addEntry({ date: '2026-10-21', startTime: '09:00', endTime: '09:30', clientId: client.id!, hourlyRate: 50, comments: `row ${i}`, isBilled: false }, a)
+    }
+    await new SyncEngine(remote, a).run()
+  }
+  /** The app is closed (the transaction dies) while the given batch of entries is being applied. */
+  function closeAppAtBatch(database: TimeTrackingDB, batch: number) {
+    const original = database.remoteTransaction.bind(database)
+    let seen = 0
+    database.remoteTransaction = ((fn: never, tables?: string[]) => {
+      if (tables?.includes('entries') && ++seen === batch) return Promise.reject(new Error('app closed'))
+      return original(fn, tables as never)
+    }) as never
+    return () => {
+      database.remoteTransaction = original
+    }
+  }
+  const pulls = () => {
+    const log: string[] = []
+    const original = remote.pullSince.bind(remote)
+    remote.pullSince = async (table, cursor) => {
+      const rows = await original(table, cursor)
+      log.push(`${table}:${rows.length}`)
+      return rows
+    }
+    return log
+  }
+
+  it('says which cursor is safe after a batch', () => {
+    const rows = ['t1', 't2', 't2', 't2', 't3'].map((synced_at) => ({ synced_at }))
+    expect(safeCursor(rows, 0)).toBeUndefined()
+    expect(safeCursor(rows, 1)).toBe('t1')
+    expect(safeCursor(rows, 2)).toBe('t1') // t2 continues after the batch: not complete yet
+    expect(safeCursor(rows, 3)).toBe('t1')
+    expect(safeCursor(rows, 4)).toBe('t2')
+    expect(safeCursor(rows, 5)).toBe('t3')
+    expect(safeCursor([{ synced_at: 't2' }, { synced_at: 't2' }], 1)).toBeUndefined()
+  })
+
+  it('is applied in batches and continues where it stopped when the app is closed half-way', async () => {
+    const total = APPLY_BATCH * 2 + 50
+    await cloudWith(total)
+    const log = pulls()
+
+    const reopen = closeAppAtBatch(b, 3)
+    await expect(new SyncEngine(remote, b).run()).rejects.toThrow('app closed')
+    reopen()
+    expect(await b.entries.count()).toBe(APPLY_BATCH * 2)
+    const sorted = [...remote.tables.entries.values()].sort((x, y) => x.synced_at.localeCompare(y.synced_at))
+    expect((await getSettings(b)).sync?.cursors?.entries).toBe(sorted[APPLY_BATCH * 2 - 1].synced_at)
+
+    await new SyncEngine(remote, b).run()
+    expect(await b.entries.count()).toBe(total)
+    expect(await b.entries.where('dirty').equals(1).count()).toBe(0)
+    // The second run only asked for what was missing.
+    expect(log.filter((l) => l.startsWith('entries'))).toEqual([`entries:${total}`, 'entries:50'])
+  })
+
+  it('does not skip the rest of a bulk write (one synced_at for many rows) after an interruption', async () => {
+    const total = APPLY_BATCH * 2 + 50
+    await cloudWith(total)
+    for (const [id, row] of remote.tables.entries) remote.tables.entries.set(id, { ...row, synced_at: '2031-01-01T00:00:00.000Z' })
+
+    const reopen = closeAppAtBatch(b, 3)
+    await expect(new SyncEngine(remote, b).run()).rejects.toThrow('app closed')
+    reopen()
+    // Two batches are in, but the group is not complete: the cursor has not moved into it.
+    expect(await b.entries.count()).toBe(APPLY_BATCH * 2)
+    expect((await getSettings(b)).sync?.cursors?.entries).toBeUndefined()
+
+    await new SyncEngine(remote, b).run()
+    expect(await b.entries.count()).toBe(total)
+    expect((await getSettings(b)).sync?.cursors?.entries).toBe('2031-01-01T00:00:00.000Z')
+  })
+
+  it('lets the timer start and an entry be saved while it runs, and keeps both', async () => {
+    await cloudWith(APPLY_BATCH * 2 + 50)
+    const local = await findOrCreateClient('Local', { defaultRate: 40 }, b)
+    const sync = new SyncEngine(remote, b).run()
+    await startTimer({ clientId: local.id!, comments: 'started during the pull' }, b)
+    const id = await addEntry({ date: '2026-10-22', startTime: '10:00', endTime: '11:00', clientId: local.id!, hourlyRate: 40, comments: 'saved during the pull', isBilled: false }, b)
+    await sync
+    const settings = await getSettings(b)
+    expect(settings.runningTimer).toMatchObject({ comments: 'started during the pull' })
+    expect(settings.sync?.cursors?.entries).toBeDefined()
+    expect((await b.entries.get(id))!.comments).toBe('saved during the pull')
+    expect(await b.entries.count()).toBe(APPLY_BATCH * 2 + 50 + 1)
+  })
+})
 
 describe('local change tracking', () => {
   it('assigns uids and marks new and edited rows dirty, but not rows written by sync', async () => {

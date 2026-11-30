@@ -54,13 +54,23 @@ export default function TimerPage() {
     if (draftClientId == null) return toast('Choose a client first')
     await startTimer({ clientId: draftClientId, projectId: draftProjectId, comments: draft.comments, category: draft.category.trim() || undefined })
   }
+  // Shown on the button while the entry is being saved, and stops a second tap from starting a second save.
+  const [stopping, setStopping] = useState(false)
   const onStop = async () => {
+    if (stopping) return
     if (!timer || timer.clientId == null) return toast('Choose a client before stopping')
-    const id = await stopTimer({ clientId: timer.clientId, projectId: timer.projectId, hourlyRate: rate, comments: timer.comments, category: timer.category?.trim() || undefined })
-    const entry = id != null ? await db.entries.get(id) : undefined
-    toast(entry ? `Saved ${formatDuration(entry.durationMin)} for ${clientName(entry.clientId)}` : 'Timer stopped')
-    setDraft({ clientId: timer.clientId, projectId: timer.projectId ?? null, comments: '', category: timer.category ?? '' })
-    if (entry && !entry.comments) navigate(`/entries/${id}`)
+    setStopping(true)
+    try {
+      const id = await stopTimer({ clientId: timer.clientId, projectId: timer.projectId, hourlyRate: rate, comments: timer.comments, category: timer.category?.trim() || undefined })
+      const entry = id != null ? await db.entries.get(id) : undefined
+      toast(entry ? `Saved ${formatDuration(entry.durationMin)} for ${clientName(entry.clientId)}` : 'Timer stopped')
+      setDraft({ clientId: timer.clientId, projectId: timer.projectId ?? null, comments: '', category: timer.category ?? '' })
+      if (entry && !entry.comments) navigate(`/entries/${id}`)
+    } catch (err) {
+      toast(`Could not save the entry: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setStopping(false)
+    }
   }
   const onCancel = async () => {
     if (confirm('Discard the running timer?')) await cancelTimer()
@@ -115,8 +125,8 @@ export default function TimerPage() {
               <button className="btn danger" onClick={onCancel}>
                 Discard
               </button>
-              <button className="btn primary big" onClick={onStop} data-testid="stop">
-                ■ Stop &amp; save
+              <button className="btn primary big" onClick={onStop} disabled={stopping} data-testid="stop">
+                {stopping ? 'Saving…' : <>■ Stop &amp; save</>}
               </button>
             </div>
           </>
