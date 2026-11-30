@@ -39,6 +39,23 @@ export function safeCursor(rows: { synced_at: string }[], end: number): string |
   return undefined
 }
 
+/**
+ * The browser gave up on a transaction: "Transaction timed out due to inactivity" when the phone was locked or the
+ * app left the screen in the middle of a batch, an abort when the page was frozen. Nothing of that batch was
+ * written, so it can simply be applied again.
+ */
+export function wasInterrupted(err: unknown): boolean {
+  const seen: unknown[] = []
+  for (let e = err as { name?: string; message?: string; inner?: unknown } | undefined; e && !seen.includes(e); e = e.inner as typeof e) {
+    seen.push(e)
+    if (e.name === 'TimeoutError' || e.name === 'AbortError' || e.name === 'TransactionInactiveError') return true
+    if (/timed out|inactiv|aborted/i.test(e.message ?? '')) return true
+  }
+  return false
+}
+
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
 export interface SyncResult {
   pushed: number
   deleted: number
@@ -415,7 +432,7 @@ export class SyncEngine {
       let saved = cursor ?? ''
       for (let start = 0; start < rows.length; start += APPLY_BATCH) {
         const end = Math.min(start + APPLY_BATCH, rows.length)
-        applied += await this.apply(table, rows.slice(start, end))
+        applied += await this.applyOrRetry(table, rows.slice(start, end))
         const reached = safeCursor(rows, end)
         if (reached && reached > saved) {
           saved = reached
@@ -426,6 +443,18 @@ export class SyncEngine {
       }
     }
     return applied
+  }
+
+  /** A batch the browser interrupted is applied again, twice at most, before the sync gives up. */
+  private async applyOrRetry(table: SyncTable, rows: RemoteRow[]): Promise<number> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.apply(table, rows)
+      } catch (err) {
+        if (attempt >= 3 || !wasInterrupted(err)) throw err
+        await pause(300 * attempt)
+      }
+    }
   }
 
   /**

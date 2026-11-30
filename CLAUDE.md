@@ -142,7 +142,8 @@ Conventions that matter:
   saves the cursor as it goes (`safeCursor()`: only up to a `synced_at` whose rows are all in, since a bulk write
   shares one) and yields between batches. Keep new sync work in that shape. `updateSettings()` reads and writes in
   one transaction, and `stopTimer()` takes the timer in one step, so concurrent taps and sync cannot lose or
-  double anything.
+  double anything. A batch the browser interrupted (`wasInterrupted()`: "Transaction timed out due to inactivity"
+  after the phone was locked mid-sync) is applied again before the sync reports an error.
 - Every synced record has `uid` (UUID shared with the cloud) and `dirty`; local numeric `id`s never leave the
   device. Dexie hooks set these; writes made by the sync engine go through `db.remoteTransaction()` to bypass them.
 - Deleting a synced record must go through `db.deleteSynced()` so a tombstone is recorded. Restore and "delete all"
@@ -171,6 +172,11 @@ Conventions that matter:
 - CI (`.github/workflows/ci.yml`): lint, unit tests, build, Playwright e2e, then Pages deploy on `main`.
 - The app lives at `https://rolands1982.github.io/time_tracking/` (base path `/time_tracking/`).
 - Pages must be enabled with source "GitHub Actions" (done). The `configure-pages` step is non-fatal.
+- A device runs the offline copy it has and switches to a new deploy only on a later start, so it can be a version
+  behind without showing it. Every build carries its time and commit (`vite.config.ts` → `__BUILD_TIME__`,
+  `__BUILD_COMMIT__`, `src/lib/version.ts`) and publishes `version.json`, which is never cached offline; the Data
+  screen shows the running version and, when a newer one is deployed, "Update now" (`updateApp()`). When the owner
+  reports that a change does not show, ask for the version line first.
 - The Supabase project URL and publishable key come from `.env`; the schema is applied manually from
   `supabase/schema.sql`. Edge Functions are deployed manually too (dashboard editor or CLI); note it in the PR.
 - A daily scheduled Claude task pulls Upwork through the connector and runs `scripts/upwork-ingest.ts` with the

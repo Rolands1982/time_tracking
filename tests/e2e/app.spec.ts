@@ -296,6 +296,11 @@ test('track time with the timer, add an entry, import Excel and see reports', as
   await page.locator('.bottom-nav').getByRole('link', { name: /Data/ }).click()
   await page.reload()
   await expect(page.getByTestId('nav-review-count')).toHaveText('2')
+  // The Data screen says which version runs here; a build that is the deployed one offers no update.
+  await expect(page.getByTestId('app-version')).toContainText(/\d{2}\.\d{2}\.\d{4} \d{2}:\d{2} · \w+/)
+  await expect(page.getByTestId('app-update-notice')).toHaveCount(0)
+  await page.getByTestId('app-version-check').click()
+  await expect(page.getByText('This is the latest version')).toBeVisible()
   const line = page.getByTestId('income-review-row').filter({ hasText: 'TENANT ONE' })
   await expect(line.getByTestId('review-amount')).toHaveValue('200')
   await line.getByTestId('review-type').selectOption('Rent')

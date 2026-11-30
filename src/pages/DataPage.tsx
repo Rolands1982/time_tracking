@@ -1,9 +1,11 @@
 import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
+import { AppVersionCard, UpdateNotice } from '../components/AppVersion'
 import CloudSyncCard from '../components/CloudSyncCard'
 import IncomeReview from '../components/IncomeReview'
 import UpworkImportCard from '../components/UpworkImportCard'
 import { useToast } from '../components/toastContext'
+import { useLatestVersion } from '../components/useLatestVersion'
 import { useSettings } from '../db/hooks'
 import { db, updateSettings } from '../db/schema'
 import { findDuplicates, removeDuplicates } from '../db/repo'
@@ -15,6 +17,7 @@ import { downloadBlob, stamp, XLSX_MIME } from '../lib/download'
 
 export default function DataPage() {
   const toast = useToast()
+  const [latestVersion, checkVersion] = useLatestVersion()
   const settings = useSettings()
   const counts = useLiveQuery(
     async () => ({ entries: await db.entries.count(), clients: await db.clients.count(), projects: await db.projects.count() }),
@@ -128,6 +131,8 @@ export default function DataPage() {
           {counts.entries} entries · {counts.clients} clients
         </span>
       </div>
+
+      <UpdateNotice latest={latestVersion} />
 
       <CloudSyncCard />
 
@@ -264,6 +269,8 @@ export default function DataPage() {
           Delete all data
         </button>
       </div>
+
+      <AppVersionCard latest={latestVersion} check={checkVersion} />
     </>
   )
 }
