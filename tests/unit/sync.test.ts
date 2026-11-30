@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { TimeTrackingDB, getSettings } from '../../src/db/schema'
 import { addEntry, deleteEntry, findOrCreateClient, findOrCreateProject, setBilled, startTimer, updateEntry } from '../../src/db/repo'
-import { APPLY_BATCH, safeCursor, SyncEngine } from '../../src/sync/engine'
+import { APPLY_BATCH, safeCursor, SyncEngine, wasInterrupted } from '../../src/sync/engine'
 import { remoteTable, SupabaseRemote, type Remote, type RemoteRow } from '../../src/sync/remote'
 import type { SyncTable } from '../../src/db/types'
 import { createBackup, restoreBackup } from '../../src/lib/backup'
@@ -135,6 +135,28 @@ describe('a large pull', () => {
     await new SyncEngine(remote, b).run()
     expect(await b.entries.count()).toBe(total)
     expect((await getSettings(b)).sync?.cursors?.entries).toBe('2031-01-01T00:00:00.000Z')
+  })
+
+  it('applies a batch again when the browser interrupted it', async () => {
+    const total = APPLY_BATCH * 2 + 50
+    await cloudWith(total)
+    // What the browser reports when the phone is locked in the middle of a transaction.
+    const timeout = Object.assign(new Error('Transaction timed out due to inactivity.'), { name: 'TimeoutError' })
+    const original = b.remoteTransaction.bind(b)
+    let seen = 0
+    b.remoteTransaction = ((fn: never, tables?: string[]) => {
+      if (tables?.includes('entries') && ++seen === 2) return Promise.reject(timeout)
+      return original(fn, tables as never)
+    }) as never
+    await new SyncEngine(remote, b).run()
+    expect(await b.entries.count()).toBe(total)
+    expect((await getSettings(b)).sync?.lastError).toBeUndefined()
+
+    expect(wasInterrupted(timeout)).toBe(true)
+    expect(wasInterrupted({ name: 'AbortError', message: '', inner: null })).toBe(true)
+    expect(wasInterrupted({ name: 'DexieError', message: 'x', inner: timeout })).toBe(true)
+    expect(wasInterrupted(new Error('entries: permission denied'))).toBe(false)
+    expect(wasInterrupted(undefined)).toBe(false)
   })
 
   it('lets the timer start and an entry be saved while it runs, and keeps both', async () => {
