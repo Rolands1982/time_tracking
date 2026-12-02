@@ -18,6 +18,29 @@ export interface Remote {
   markDeleted(table: SyncTable, ids: string[]): Promise<void>
   /** Rows changed on the server after `cursor` (a synced_at value), oldest first. */
   pullSince(table: SyncTable, cursor: string | undefined): Promise<RemoteRow[]>
+  /**
+   * The next part of what `pullSince` would return: some of the oldest rows after `cursor`, never ending in the
+   * middle of rows that share one synced_at, and whether that was all. A long pull taken page by page can be
+   * applied and remembered as it goes, so an interruption costs one page and not the whole download.
+   */
+  pullPage?(table: SyncTable, cursor: string | undefined): Promise<{ rows: RemoteRow[]; done: boolean }>
+}
+
+/** No answer within this time counts as a failure. */
+export const REQUEST_TIMEOUT_MS = 60_000
+
+/**
+ * `fetch` that gives up. On a phone a request can be left hanging for good (the network changed, or the app was
+ * put away while it was under way); without a limit the sync that waits for it never ends, and every later sync
+ * waits behind it.
+ */
+export function fetchWithTimeout(input: RequestInfo | URL, init?: RequestInit, timeoutMs = REQUEST_TIMEOUT_MS): Promise<Response> {
+  const controller = new AbortController()
+  const outer = init?.signal
+  if (outer?.aborted) controller.abort(outer.reason)
+  else outer?.addEventListener('abort', () => controller.abort(outer.reason), { once: true })
+  const timer = setTimeout(() => controller.abort(new DOMException('The server did not answer in time', 'TimeoutError')), timeoutMs)
+  return fetch(input, { ...init, signal: controller.signal }).finally(() => clearTimeout(timer))
 }
 
 // ---------------------------------------------------------------- configuration
@@ -73,7 +96,7 @@ export async function getSupabase(): Promise<SupabaseClient | null> {
   if (!clientPromise || clientConfig !== key) {
     clientConfig = key
     clientPromise = import('@supabase/supabase-js').then(({ createClient }) =>
-      createClient(config.url, config.anonKey, { auth: { persistSession: true, autoRefreshToken: true } }),
+      createClient(config.url, config.anonKey, { auth: { persistSession: true, autoRefreshToken: true }, global: { fetch: fetchWithTimeout } }),
     )
   }
   return clientPromise
@@ -125,28 +148,35 @@ export class SupabaseRemote implements Remote {
    */
   async pullSince(table: SyncTable, cursor: string | undefined): Promise<RemoteRow[]> {
     const byId = new Map<string, RemoteRow>()
-    const name = remoteTable(table)
     let from = cursor
     for (;;) {
-      let q = this.client.from(name).select('*').order('synced_at', { ascending: true }).order('id').limit(PAGE)
-      if (from) q = q.gt('synced_at', from)
-      const { data, error } = await q
-      if (error) throw new Error(`${table}: ${error.message}`)
-      const rows = (data ?? []) as RemoteRow[]
-      for (const r of rows) byId.set(r.id, r)
-      if (rows.length < PAGE) break
-      const last = rows[rows.length - 1].synced_at
-      let afterId = rows[rows.length - 1].id
-      for (;;) {
-        const { data: tail, error: tailError } = await this.client.from(name).select('*').eq('synced_at', last).order('id').gt('id', afterId).limit(PAGE)
-        if (tailError) throw new Error(`${table}: ${tailError.message}`)
-        const more = (tail ?? []) as RemoteRow[]
-        for (const r of more) byId.set(r.id, r)
-        if (more.length < PAGE) break
-        afterId = more[more.length - 1].id
-      }
-      from = last
+      const page = await this.pullPage(table, from)
+      for (const r of page.rows) byId.set(r.id, r)
+      if (page.done) break
+      from = page.rows[page.rows.length - 1].synced_at
     }
     return [...byId.values()].sort((a, b) => a.synced_at.localeCompare(b.synced_at) || a.id.localeCompare(b.id))
+  }
+
+  async pullPage(table: SyncTable, cursor: string | undefined): Promise<{ rows: RemoteRow[]; done: boolean }> {
+    const name = remoteTable(table)
+    let q = this.client.from(name).select('*').order('synced_at', { ascending: true }).order('id').limit(PAGE)
+    if (cursor) q = q.gt('synced_at', cursor)
+    const { data, error } = await q
+    if (error) throw new Error(`${table}: ${error.message}`)
+    const rows = (data ?? []) as RemoteRow[]
+    if (rows.length < PAGE) return { rows, done: true }
+    // The page is full, so it may end inside a group: fetch the rest of that group before anyone moves past it.
+    const last = rows[rows.length - 1].synced_at
+    let afterId = rows[rows.length - 1].id
+    for (;;) {
+      const { data: tail, error: tailError } = await this.client.from(name).select('*').eq('synced_at', last).order('id').gt('id', afterId).limit(PAGE)
+      if (tailError) throw new Error(`${table}: ${tailError.message}`)
+      const more = (tail ?? []) as RemoteRow[]
+      rows.push(...more)
+      if (more.length < PAGE) break
+      afterId = more[more.length - 1].id
+    }
+    return { rows, done: false }
   }
 }

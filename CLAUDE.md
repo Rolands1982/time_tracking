@@ -144,6 +144,12 @@ Conventions that matter:
   one transaction, and `stopTimer()` takes the timer in one step, so concurrent taps and sync cannot lose or
   double anything. A batch the browser interrupted (`wasInterrupted()`: "Transaction timed out due to inactivity"
   after the phone was locked mid-sync) is applied again before the sync reports an error.
+- The sync must also never wait for ever: on a phone a request or a transaction can be left hanging for good when
+  the app is put away or the network changes, and one hung sync blocks every later one (`syncNow()` shares the run
+  in flight). Cloud requests go through `fetchWithTimeout()` (60 s), a batch through `withTimeout()`, reading the
+  sign-in likewise; `syncNow()` clears the run in flight on every way out; the controller retries a failed sync
+  twice by itself. A pull is taken page by page (`Remote.pullPage`), each page applied and its cursor saved before
+  the next is fetched, and the sync card shows the rows received so far.
 - Every synced record has `uid` (UUID shared with the cloud) and `dirty`; local numeric `id`s never leave the
   device. Dexie hooks set these; writes made by the sync engine go through `db.remoteTransaction()` to bypass them.
 - Deleting a synced record must go through `db.deleteSynced()` so a tombstone is recorded. Restore and "delete all"
