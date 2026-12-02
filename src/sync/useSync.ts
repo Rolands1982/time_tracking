@@ -17,6 +17,8 @@ export interface SyncStatus {
   user: SyncUser | null
   ready: boolean
   syncing: boolean
+  /** Whether the sync also runs by itself on this device (see `Settings.autoSync`). */
+  auto: boolean
   /** Rows received so far by the running sync (0 for the usual small one). */
   progress: number
   pending: number
@@ -100,6 +102,12 @@ export function useSyncController() {
   const [syncing, setSyncing] = useState(false)
   const [online, setOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine))
   const pending = useLiveQuery(pendingCount, [], 0)
+  // The owner starts the sync with "Sync now"; it runs by itself only where they switched that on.
+  const auto = settings.autoSync === true
+  const autoRef = useRef(auto)
+  useEffect(() => {
+    autoRef.current = auto
+  }, [auto])
   const progress = useSyncExternalStore(subscribeProgress, () => received)
   const syncedForUser = useRef<string | null>(null)
   const failures = useRef(0)
@@ -152,7 +160,7 @@ export function useSyncController() {
     } catch (err) {
       // Most failures on a phone pass by themselves (no answer after the app was put away, a network change):
       // try again shortly instead of leaving the error on the screen until something else starts a sync.
-      if (failures.current++ < RETRIES_AFTER_FAILURE) retryTimer.current = setTimeout(() => runAgain.current(), RETRY_AFTER_FAILURE_MS)
+      if (autoRef.current && failures.current++ < RETRIES_AFTER_FAILURE) retryTimer.current = setTimeout(() => runAgain.current(), RETRY_AFTER_FAILURE_MS)
       throw err
     } finally {
       setSyncing(false)
@@ -165,7 +173,7 @@ export function useSyncController() {
 
   // Auto sync: once right after sign-in (or app start), and whenever local changes appear (debounced).
   useEffect(() => {
-    if (!user || !online) return
+    if (!auto || !user || !online) return
     const first = syncedForUser.current !== user.email
     if (!first && pending === 0) return
     const t = setTimeout(() => {
@@ -173,18 +181,18 @@ export function useSyncController() {
       void run().catch(() => {})
     }, first ? 500 : AUTO_SYNC_DEBOUNCE_MS)
     return () => clearTimeout(t)
-  }, [user, online, pending, run])
+  }, [auto, user, online, pending, run])
 
   // Periodic pull so that changes made on other devices show up while the app stays open.
   useEffect(() => {
-    if (!user || !online) return
+    if (!auto || !user || !online) return
     const interval = setInterval(() => void run().catch(() => {}), PERIODIC_SYNC_MS)
     return () => clearInterval(interval)
-  }, [user, online, run])
+  }, [auto, user, online, run])
 
   // Pull when the app returns to the foreground (phone unlocked, tab switched back).
   useEffect(() => {
-    if (!user || !online) return
+    if (!auto || !user || !online) return
     let last = Date.now()
     const onVisible = () => {
       if (document.visibilityState !== 'visible') return
@@ -198,7 +206,7 @@ export function useSyncController() {
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('focus', onVisible)
     }
-  }, [user, online, run])
+  }, [auto, user, online, run])
 
   /** Forget the pull cursors and sync: every cloud row is applied again (local unsynced edits still win). */
   const pullAll = useCallback(async () => {
@@ -212,7 +220,9 @@ export function useSyncController() {
     if (!supabase) throw new Error('Cloud sync is not configured')
     const { error } = await supabase.auth.signInWithPassword({ email, password })
     if (error) throw new Error(error.message)
-  }, [])
+    // Signing in is asking for the data: fetch it once, also where the sync does not run by itself.
+    void run().catch(() => {})
+  }, [run])
 
   const signUp = useCallback(async (email: string, password: string) => {
     const supabase = await getSupabase()
@@ -243,6 +253,7 @@ export function useSyncController() {
     user,
     ready,
     syncing,
+    auto,
     progress,
     pending,
     online,
