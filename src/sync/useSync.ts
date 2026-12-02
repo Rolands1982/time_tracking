@@ -208,6 +208,15 @@ export function useSyncController() {
     }
   }, [auto, user, online, run])
 
+  /**
+   * Something was just saved that should not wait for "Sync now" (a timer entry: the record of work done, made on
+   * the phone): sync in the background. Does nothing when signed out or offline, and never fails the caller; what
+   * could not be sent stays "waiting" for the next sync.
+   */
+  const syncSoon = useCallback(() => {
+    if (user && online) void run().catch(() => {})
+  }, [user, online, run])
+
   /** Forget the pull cursors and sync: every cloud row is applied again (local unsynced edits still win). */
   const pullAll = useCallback(async () => {
     const settings = await getSettings()
@@ -260,7 +269,7 @@ export function useSyncController() {
     lastSyncAt: settings.sync?.lastSyncAt,
     lastError: settings.sync?.lastError,
   }
-  return { ...status, syncNow: run, pullAll, signIn, signUp, signOut, configure }
+  return { ...status, syncNow: run, syncSoon, pullAll, signIn, signUp, signOut, configure }
 }
 
 export type SyncApi = ReturnType<typeof useSyncController>

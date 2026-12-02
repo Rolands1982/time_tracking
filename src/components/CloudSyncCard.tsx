@@ -173,7 +173,7 @@ export default function CloudSyncCard() {
             <p className="muted small">
               {sync.auto
                 ? 'Syncs when the app opens, after changes, every 5 minutes and when you return to it.'
-                : 'Syncs only when you press "Sync now". Changes made here stay on this device until then.'}
+                : 'Syncs when you press "Sync now", and when a timer entry is saved. Other changes made here stay on this device until then.'}
             </p>
             <button
               type="button"

@@ -50,7 +50,7 @@ and it behaves like a native app, including offline.
   invoice, clients).
 - **Backup / restore** as JSON. Data is stored on the device (IndexedDB) and works offline.
 - **Cloud sync (optional)** to a Supabase (PostgreSQL) project: sign in with e-mail and password, and every device
-  shares the same clients, projects and entries. The sync runs when you press "Sync now"; a device can be set to
+  shares the same clients, projects and entries. The sync runs when you press "Sync now" and when a timer entry is saved; a device can be set to
   sync automatically instead (Data → Cloud sync). Changes made offline are pushed with the next sync; deletions and
   conflicts (last writer wins) are handled. The database doubles as the source for Power BI, invoicing and other
   reports (`entries_report` view).
