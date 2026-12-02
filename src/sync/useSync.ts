@@ -1,8 +1,8 @@
-import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, getSettings, updateSettings } from '../db/schema'
 import { useSettings } from '../db/hooks'
-import { SyncEngine, type SyncResult } from './engine'
+import { SyncEngine, withTimeout, type SyncResult } from './engine'
 import { getSupabase, getSyncConfig, isBuiltInConfig, resetSupabaseClient, saveSyncConfig, SupabaseRemote, type SyncConfig } from './remote'
 import { SyncContext } from './syncContext'
 
@@ -17,6 +17,8 @@ export interface SyncStatus {
   user: SyncUser | null
   ready: boolean
   syncing: boolean
+  /** Rows received so far by the running sync (0 for the usual small one). */
+  progress: number
   pending: number
   online: boolean
   lastSyncAt?: string
@@ -25,16 +27,33 @@ export interface SyncStatus {
 
 let inFlight: Promise<SyncResult | null> | null = null
 
+/** Rows received by the sync that is running, for the status line; 0 when none runs. */
+let received = 0
+const progressListeners = new Set<() => void>()
+function setReceived(n: number): void {
+  received = n
+  for (const listener of progressListeners) listener()
+}
+function subscribeProgress(listener: () => void): () => void {
+  progressListeners.add(listener)
+  return () => progressListeners.delete(listener)
+}
+
+/** Reading the stored sign-in normally takes milliseconds; when it hangs, the sync must not hang with it. */
+const SESSION_TIMEOUT_MS = 15_000
+
 /** Run one sync cycle if the app is configured and signed in; concurrent calls share one run. */
 export async function syncNow(): Promise<SyncResult | null> {
   if (inFlight) return inFlight
   inFlight = (async () => {
-    const supabase = await getSupabase()
-    if (!supabase) return null
-    const { data } = await supabase.auth.getSession()
-    if (!data.session) return null
+    // Everything inside the try: a run that ends early must still clear `inFlight`, or every later sync would be
+    // handed this finished one and never start.
     try {
-      const engine = new SyncEngine(new SupabaseRemote(supabase), db)
+      const supabase = await getSupabase()
+      if (!supabase) return null
+      const { data } = await withTimeout(supabase.auth.getSession(), SESSION_TIMEOUT_MS, 'Reading the sign-in')
+      if (!data.session) return null
+      const engine = new SyncEngine(new SupabaseRemote(supabase), db, setReceived)
       return await engine.run()
     } catch (err) {
       const settings = await getSettings()
@@ -42,6 +61,7 @@ export async function syncNow(): Promise<SyncResult | null> {
       throw err
     } finally {
       inFlight = null
+      setReceived(0)
     }
   })()
   return inFlight
@@ -61,6 +81,9 @@ async function pendingCount(): Promise<number> {
 
 const AUTO_SYNC_DEBOUNCE_MS = 4000
 const PERIODIC_SYNC_MS = 5 * 60_000
+/** After a failed sync (a request that got no answer, a batch the browser dropped) try again by itself, twice. */
+const RETRY_AFTER_FAILURE_MS = 20_000
+const RETRIES_AFTER_FAILURE = 2
 /** Do not hammer the server when the user flips between apps quickly. */
 const FOREGROUND_SYNC_MIN_GAP_MS = 15_000
 
@@ -77,7 +100,11 @@ export function useSyncController() {
   const [syncing, setSyncing] = useState(false)
   const [online, setOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine))
   const pending = useLiveQuery(pendingCount, [], 0)
+  const progress = useSyncExternalStore(subscribeProgress, () => received)
   const syncedForUser = useRef<string | null>(null)
+  const failures = useRef(0)
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const runAgain = useRef<() => void>(() => {})
 
   // Track the auth session.
   useEffect(() => {
@@ -115,14 +142,26 @@ export function useSyncController() {
     }
   }, [])
 
-  const run = useCallback(async () => {
+  const run = useCallback(async (): Promise<SyncResult | null> => {
     setSyncing(true)
+    clearTimeout(retryTimer.current)
     try {
-      return await syncNow()
+      const result = await syncNow()
+      failures.current = 0
+      return result
+    } catch (err) {
+      // Most failures on a phone pass by themselves (no answer after the app was put away, a network change):
+      // try again shortly instead of leaving the error on the screen until something else starts a sync.
+      if (failures.current++ < RETRIES_AFTER_FAILURE) retryTimer.current = setTimeout(() => runAgain.current(), RETRY_AFTER_FAILURE_MS)
+      throw err
     } finally {
       setSyncing(false)
     }
   }, [])
+  useEffect(() => {
+    runAgain.current = () => void run().catch(() => {})
+    return () => clearTimeout(retryTimer.current)
+  }, [run])
 
   // Auto sync: once right after sign-in (or app start), and whenever local changes appear (debounced).
   useEffect(() => {
@@ -204,6 +243,7 @@ export function useSyncController() {
     user,
     ready,
     syncing,
+    progress,
     pending,
     online,
     lastSyncAt: settings.sync?.lastSyncAt,

@@ -133,7 +133,9 @@ export default function CloudSyncCard() {
                 </div>
                 <div className="muted small">
                   {sync.syncing
-                    ? 'Syncing…'
+                    ? sync.progress > 0
+                      ? `Syncing… ${sync.progress.toLocaleString('en-US')} rows received`
+                      : 'Syncing…'
                     : sync.lastSyncAt
                       ? `Last sync ${new Date(sync.lastSyncAt).toLocaleString()}`
                       : 'Not synced yet'}

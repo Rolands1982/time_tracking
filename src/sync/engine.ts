@@ -56,6 +56,29 @@ export function wasInterrupted(err: unknown): boolean {
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
+/** A batch takes well under a second; one that has not come back by then never will (see `withTimeout`). */
+export const BATCH_TIMEOUT_MS = 45_000
+
+/**
+ * `work`, or a TimeoutError once `ms` have passed. A database transaction the browser dropped while the app was
+ * put away may never report back; waiting for it for ever would leave the sync running for ever.
+ */
+export function withTimeout<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(Object.assign(new Error(`${what} timed out`), { name: 'TimeoutError' })), ms)
+    work.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (err: unknown) => {
+        clearTimeout(timer)
+        reject(err as Error)
+      },
+    )
+  })
+}
+
 export interface SyncResult {
   pushed: number
   deleted: number
@@ -331,10 +354,13 @@ function incomeFromRemote(r: RemoteRow): Omit<OtherIncome, 'id'> {
 export class SyncEngine {
   private readonly remote: Remote
   private readonly database: TimeTrackingDB
+  /** Called with the number of rows received so far, as a long pull goes on. */
+  private readonly onProgress?: (received: number) => void
 
-  constructor(remote: Remote, database: TimeTrackingDB = db) {
+  constructor(remote: Remote, database: TimeTrackingDB = db, onProgress?: (received: number) => void) {
     this.remote = remote
     this.database = database
+    this.onProgress = onProgress
   }
 
   async run(): Promise<SyncResult> {
@@ -424,22 +450,32 @@ export class SyncEngine {
 
   private async pull(): Promise<number> {
     let applied = 0
+    let received = 0
     for (const table of SYNC_TABLES) {
-      const cursor = (await getSettings(this.database)).sync?.cursors?.[table]
-      // In synced_at order, so the cursor can follow the batches (a row edited while it was being pulled may
-      // arrive out of place).
-      const rows = (await this.remote.pullSince(table, cursor)).sort((a, b) => (a.synced_at < b.synced_at ? -1 : a.synced_at > b.synced_at ? 1 : 0))
-      let saved = cursor ?? ''
-      for (let start = 0; start < rows.length; start += APPLY_BATCH) {
-        const end = Math.min(start + APPLY_BATCH, rows.length)
-        applied += await this.applyOrRetry(table, rows.slice(start, end))
-        const reached = safeCursor(rows, end)
-        if (reached && reached > saved) {
-          saved = reached
-          const settings = await getSettings(this.database)
-          await updateSettings({ sync: { ...settings.sync, cursors: { ...settings.sync?.cursors, [table]: saved } } }, this.database)
+      let saved = (await getSettings(this.database)).sync?.cursors?.[table] ?? ''
+      // Page by page where the cloud offers it: each page is applied and remembered before the next is fetched.
+      for (;;) {
+        const page = this.remote.pullPage ? await this.remote.pullPage(table, saved || undefined) : { rows: await this.remote.pullSince(table, saved || undefined), done: true }
+        // In synced_at order, so the cursor can follow the batches (a row edited while it was being pulled may
+        // arrive out of place).
+        const rows = page.rows.sort((a, b) => (a.synced_at < b.synced_at ? -1 : a.synced_at > b.synced_at ? 1 : 0))
+        received += rows.length
+        if (rows.length) this.onProgress?.(received)
+        const before = saved
+        for (let start = 0; start < rows.length; start += APPLY_BATCH) {
+          const end = Math.min(start + APPLY_BATCH, rows.length)
+          applied += await this.applyOrRetry(table, rows.slice(start, end))
+          const reached = safeCursor(rows, end)
+          if (reached && reached > saved) {
+            saved = reached
+            const settings = await getSettings(this.database)
+            await updateSettings({ sync: { ...settings.sync, cursors: { ...settings.sync?.cursors, [table]: saved } } }, this.database)
+          }
+          if (end < rows.length) await breathe()
         }
-        if (end < rows.length) await breathe()
+        // A page that did not move the cursor would be asked for again and again.
+        if (page.done || saved === before) break
+        await breathe()
       }
     }
     return applied
@@ -449,7 +485,7 @@ export class SyncEngine {
   private async applyOrRetry(table: SyncTable, rows: RemoteRow[]): Promise<number> {
     for (let attempt = 1; ; attempt++) {
       try {
-        return await this.apply(table, rows)
+        return await withTimeout(this.apply(table, rows), BATCH_TIMEOUT_MS, `Saving ${table}`)
       } catch (err) {
         if (attempt >= 3 || !wasInterrupted(err)) throw err
         await pause(300 * attempt)

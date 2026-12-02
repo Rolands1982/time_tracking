@@ -1,8 +1,8 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TimeTrackingDB, getSettings } from '../../src/db/schema'
 import { addEntry, deleteEntry, findOrCreateClient, findOrCreateProject, setBilled, startTimer, updateEntry } from '../../src/db/repo'
-import { APPLY_BATCH, safeCursor, SyncEngine, wasInterrupted } from '../../src/sync/engine'
-import { remoteTable, SupabaseRemote, type Remote, type RemoteRow } from '../../src/sync/remote'
+import { APPLY_BATCH, safeCursor, SyncEngine, wasInterrupted, withTimeout } from '../../src/sync/engine'
+import { fetchWithTimeout, remoteTable, SupabaseRemote, type Remote, type RemoteRow } from '../../src/sync/remote'
 import type { SyncTable } from '../../src/db/types'
 import { createBackup, restoreBackup } from '../../src/lib/backup'
 import { findDuplicates, removeDuplicates } from '../../src/db/repo'
@@ -171,6 +171,100 @@ describe('a large pull', () => {
     expect(settings.sync?.cursors?.entries).toBeDefined()
     expect((await b.entries.get(id))!.comments).toBe('saved during the pull')
     expect(await b.entries.count()).toBe(APPLY_BATCH * 2 + 50 + 1)
+  })
+})
+
+describe('a pull taken page by page', () => {
+  /** The cloud handing out `size` rows at a time (whole synced_at groups), as the real one does with 1000. */
+  class PagedRemote extends MemoryRemote {
+    asked: string[] = []
+    failAt = 0
+    constructor(private readonly size: number) {
+      super()
+    }
+    async pullPage(table: SyncTable, cursor: string | undefined) {
+      const all = await this.pullSince(table, cursor)
+      let end = Math.min(this.size, all.length)
+      while (end < all.length && all[end].synced_at === all[end - 1].synced_at) end++
+      this.asked.push(`${table}:${cursor ? 'from cursor' : 'from start'}:${end}`)
+      if (this.asked.filter((x) => x.startsWith('entries')).length === this.failAt && table === 'entries') throw new Error('entries: no answer')
+      return { rows: all.slice(0, end), done: end >= all.length }
+    }
+  }
+
+  async function cloud(count: number, size: number) {
+    const paged = new PagedRemote(size)
+    const { client } = await seed(a)
+    for (let i = 1; i < count; i++) {
+      await addEntry({ date: '2026-10-21', startTime: '09:00', endTime: '09:30', clientId: client.id!, hourlyRate: 50, comments: `row ${i}`, isBilled: false }, a)
+    }
+    await new SyncEngine(paged, a).run()
+    paged.asked = []
+    return paged
+  }
+
+  it('applies and remembers each page before fetching the next, and reports how far it is', async () => {
+    const paged = await cloud(250, 100)
+    const progress: number[] = []
+    const r = await new SyncEngine(paged, b, (n) => progress.push(n)).run()
+    expect(r.pulled).toBe(1 + 1 + 250)
+    expect(await b.entries.count()).toBe(250)
+    expect(paged.asked.filter((x) => x.startsWith('entries'))).toEqual(['entries:from start:100', 'entries:from cursor:100', 'entries:from cursor:50'])
+    expect(progress).toEqual([1, 2, 102, 202, 252]) // client, project, then the three pages of entries
+  })
+
+  it('keeps the pages it has when a later one gets no answer, and goes on from there', async () => {
+    const paged = await cloud(250, 100)
+    paged.failAt = 3
+    await expect(new SyncEngine(paged, b).run()).rejects.toThrow('no answer')
+    expect(await b.entries.count()).toBe(200)
+
+    paged.failAt = 0
+    paged.asked = []
+    await new SyncEngine(paged, b).run()
+    expect(await b.entries.count()).toBe(250)
+    expect(paged.asked.filter((x) => x.startsWith('entries'))).toEqual(['entries:from cursor:50'])
+  })
+
+  it('does not ask for the same page for ever when the cursor cannot move', async () => {
+    const paged = await cloud(30, 10)
+    // A cloud that never says it is done and keeps returning rows the device already has.
+    paged.pullPage = async (table) => {
+      paged.asked.push(table)
+      return { rows: [], done: false }
+    }
+    await new SyncEngine(paged, b).run()
+    expect(paged.asked.filter((x) => x === 'entries')).toHaveLength(1)
+  })
+})
+
+describe('time limits', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('gives up on a request that gets no answer', async () => {
+    // A request left hanging, as on a phone whose network changed: it only ends when it is aborted.
+    vi.stubGlobal('fetch', (_input: unknown, init?: RequestInit) => new Promise((_resolve, reject) => init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason))))
+    await expect(fetchWithTimeout('https://example.test/rows', {}, 20)).rejects.toMatchObject({ name: 'TimeoutError' })
+  })
+
+  it('leaves an answered request alone and still honours the caller\'s own abort', async () => {
+    vi.stubGlobal('fetch', async () => new Response('ok'))
+    expect(await (await fetchWithTimeout('https://example.test/rows', {}, 20)).text()).toBe('ok')
+
+    vi.stubGlobal('fetch', (_input: unknown, init?: RequestInit) => new Promise((_resolve, reject) => init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason))))
+    const caller = new AbortController()
+    const pending = fetchWithTimeout('https://example.test/rows', { signal: caller.signal }, 5_000)
+    caller.abort(new Error('caller left'))
+    await expect(pending).rejects.toThrow('caller left')
+  })
+
+  it('stops waiting for work that never comes back, as an interruption the sync retries', async () => {
+    const never = new Promise<number>(() => {})
+    const err = await withTimeout(never, 20, 'Saving entries').catch((e: Error) => e)
+    expect(err).toMatchObject({ name: 'TimeoutError', message: 'Saving entries timed out' })
+    expect(wasInterrupted(err)).toBe(true)
+    expect(await withTimeout(Promise.resolve(7), 20, 'x')).toBe(7)
+    await expect(withTimeout(Promise.reject(new Error('real failure')), 20, 'x')).rejects.toThrow('real failure')
   })
 })
 
