@@ -12,6 +12,7 @@ import {
   type EntryInput,
 } from "../db/repo";
 import { db, DEFAULT_SETTINGS } from "../db/schema";
+import { useSync } from "../sync/useSync";
 import type { TimeEntry } from "../db/types";
 import { DURATION_CHOICES_MIN, roundInterval } from "../lib/rounding";
 import {
@@ -206,6 +207,7 @@ function EntryForm({
         : 0
       : rateNum;
 
+  const sync = useSync();
   const onSave = async () => {
     setError(null);
     if (!isValidIsoDate(form.date))
@@ -257,6 +259,8 @@ function EntryForm({
     };
     if (entryId != null) {
       await updateEntry(entryId, input);
+      // What is added to a timer entry (the comments, right after stopping) follows it to the cloud at once.
+      if (existing?.source === "timer") sync.syncSoon();
       toast("Entry updated");
     } else {
       await addEntry(input);

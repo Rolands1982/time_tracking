@@ -227,6 +227,11 @@ export interface Settings {
   reportsIncludeNonBillable?: boolean
   /** Other income: also list the lines that count 0 (zeroed or excluded). */
   incomeShowZero?: boolean
+  /**
+   * Sync by itself: when the app opens, after local changes, every few minutes and on return to the app. Off unless
+   * the owner switches it on for this device; otherwise the sync runs when "Sync now" is pressed.
+   */
+  autoSync?: boolean
   /** Monthly employer's report: company, employee and salary data, and the EDS documents created (lib/employerReport.ts). */
   employerReport?: import('../lib/employerReport').EmployerSettings
   /** E-mail preferences for documents sent from the app. */

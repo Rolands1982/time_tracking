@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { updateSettings } from '../db/schema'
 import { useSync } from '../sync/useSync'
 import { useToast } from './toastContext'
 
@@ -165,6 +166,15 @@ export default function CloudSyncCard() {
                 Sync now
               </button>
             </div>
+            <label className="check small">
+              <input type="checkbox" checked={sync.auto} onChange={(e) => void updateSettings({ autoSync: e.target.checked })} data-testid="auto-sync" />
+              Sync automatically on this device
+            </label>
+            <p className="muted small">
+              {sync.auto
+                ? 'Syncs when the app opens, after changes, every 5 minutes and when you return to it.'
+                : 'Syncs when you press "Sync now", and when a timer entry is saved. Other changes made here stay on this device until then.'}
+            </p>
             <button
               type="button"
               className="btn ghost small"

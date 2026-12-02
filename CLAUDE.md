@@ -134,8 +134,14 @@ Conventions that matter:
   is and is marked non-billable. `amount`, open balances, statements and the master file use `billedMinutes(e)`
   (= `billedMin ?? durationMin`), so records from before the rules are billed at their real minutes and are never
   rewritten. `settings.roundingMode = 'exact'` stops deriving the columns for new records.
-- Automatic sync lives in `useSyncController()` mounted once by `<SyncProvider>` in `App.tsx`; screens read it
-  with `useSync()`. Never mount the controller twice.
+- The sync controller is `useSyncController()`, mounted once by `<SyncProvider>` in `App.tsx`; screens read it
+  with `useSync()`. Never mount the controller twice. **The sync is manual**: it runs when the owner presses "Sync
+  now" (and once on signing in). It runs by itself (app start, after local changes, every 5 minutes, on return to
+  the app, retry after a failure) only on a device where the owner switched on "Sync automatically"
+  (`settings.autoSync`, device-local like all settings). One exception the owner asked for: a timer entry is
+  synced as it is saved ("Stop & save", and saving its form afterwards), through `sync.syncSoon()`, which runs in
+  the background and never fails the caller. The Upwork screens still call `pullLatest()` before
+  deriving, as part of the action the owner started.
 - The sync must never hold the database for long: a read-write transaction makes every other read and write of its
   tables wait (on a phone a full pull in one transaction froze the timer and the entry form for minutes). The
   engine applies pulled rows `APPLY_BATCH` at a time, each batch in `remoteTransaction(fn, [table, 'tombstones'])`,

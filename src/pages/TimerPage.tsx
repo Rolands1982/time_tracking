@@ -6,6 +6,7 @@ import { useToast } from '../components/toastContext'
 import { useLookups, useSettings } from '../db/hooks'
 import { billedMinutes, cancelTimer, netEurOf, startTimer, stopTimer, suggestedRate, timerRecording, totals, updateTimer } from '../db/repo'
 import { db } from '../db/schema'
+import { useSync } from '../sync/useSync'
 import { formatDuration, formatElapsed, formatMoney, todayIso } from '../lib/time'
 
 /** Draft for a timer that has not been started. `null` means the user explicitly cleared the field. */
@@ -54,6 +55,7 @@ export default function TimerPage() {
     if (draftClientId == null) return toast('Choose a client first')
     await startTimer({ clientId: draftClientId, projectId: draftProjectId, comments: draft.comments, category: draft.category.trim() || undefined })
   }
+  const sync = useSync()
   // Shown on the button while the entry is being saved, and stops a second tap from starting a second save.
   const [stopping, setStopping] = useState(false)
   const onStop = async () => {
@@ -63,6 +65,8 @@ export default function TimerPage() {
     try {
       const id = await stopTimer({ clientId: timer.clientId, projectId: timer.projectId, hourlyRate: rate, comments: timer.comments, category: timer.category?.trim() || undefined })
       const entry = id != null ? await db.entries.get(id) : undefined
+      // A timer entry goes to the cloud at once, also where the sync otherwise waits for "Sync now".
+      if (entry) sync.syncSoon()
       toast(entry ? `Saved ${formatDuration(entry.durationMin)} for ${clientName(entry.clientId)}` : 'Timer stopped')
       setDraft({ clientId: timer.clientId, projectId: timer.projectId ?? null, comments: '', category: timer.category ?? '' })
       if (entry && !entry.comments) navigate(`/entries/${id}`)
