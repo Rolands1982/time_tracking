@@ -14,6 +14,7 @@ import {
   buildEmployerReport,
   ddzFileName,
   DEFAULT_ADMIN_HOURS,
+  digitsOnly,
   EMPLOYER_SETTINGS_FILE,
   employerSettingsFromFile,
   employerSettingsToFile,
@@ -400,11 +401,12 @@ function SettingsCard({ value, open }: { value: EmployerSettings; open: boolean 
         ...(loaded.workType ? { workType: loaded.workType } : {}),
         ...(loaded.extraHolidays ? { extraHolidays: loaded.extraHolidays } : {}),
         ...(loaded.normHours ? { normHours: loaded.normHours } : {}),
-        taxpayerNo: form.taxpayerNo.trim(),
+        taxpayerNo: digitsOnly(form.taxpayerNo),
         email: form.email.trim(),
         phone: form.phone.trim(),
         preparedBy: form.preparedBy.trim(),
-        personalCode: form.personalCode.trim(),
+        // Stored the way EDS takes it, whatever was typed: "010101-12345" becomes 01010112345.
+        personalCode: digitsOnly(form.personalCode),
         // Kept as typed: EDS writes the name with its own spacing.
         employeeName: form.employeeName,
         gross,
@@ -412,6 +414,8 @@ function SettingsCard({ value, open }: { value: EmployerSettings; open: boolean 
         adminHours: Math.max(0, Math.round(Number(form.adminHours) || 0)),
       },
     })
+    // Show what was stored, so a dash that was typed is seen to be gone.
+    setForm((f) => ({ ...f, personalCode: digitsOnly(f.personalCode), taxpayerNo: digitsOnly(f.taxpayerNo) }))
     toast('Settings saved')
   }
   return (
@@ -433,7 +437,7 @@ function SettingsCard({ value, open }: { value: EmployerSettings; open: boolean 
           {text('preparedBy', 'Prepared by (name, surname)')}
           {text('email', 'E-mail', { type: 'email' })}
           {text('phone', 'Phone', { inputMode: 'tel' })}
-          {text('personalCode', 'Employee personal code', { inputMode: 'numeric' })}
+          {text('personalCode', 'Employee personal code (digits only, no dash)', { inputMode: 'numeric' })}
           {text('employeeName', 'Employee name as in EDS')}
           {text('gross', 'Gross salary per month (EUR)', { inputMode: 'decimal' })}
           {text('dependants', 'Dependants on the tax book', { inputMode: 'numeric' })}

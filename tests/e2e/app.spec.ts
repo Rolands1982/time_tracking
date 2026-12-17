@@ -211,12 +211,13 @@ test('track time with the timer, add an entry, import Excel and see reports', as
   await page.getByTestId('employer-adminHours').fill('5')
   await page.getByTestId('employer-taxpayerNo').fill('40000000001')
   await page.getByTestId('employer-preparedBy').fill('ANNA PARAUGA')
-  await page.getByTestId('employer-personalCode').fill('01010112345')
+  await page.getByTestId('employer-personalCode').fill('010101-12345') // typed with its dash: stored without
   await page.getByTestId('employer-employeeName').fill('ANNA   PARAUGA')
   await page.getByTestId('employer-gross').fill('1600')
   await page.getByTestId('employer-dependants').fill('1')
   await page.getByTestId('employer-save').click()
   await expect(page.getByTestId('employer-social')).toHaveText(/545\.44/)
+  await expect(page.getByTestId('employer-personalCode')).toHaveValue('01010112345')
   await page.getByRole('button', { name: 'Next month' }).click() // the month with the entries made above
   await expect(page.getByTestId('employer-hours')).toHaveText(/^\d+$/)
   await page.getByTestId('employer-hours-input').fill('160')

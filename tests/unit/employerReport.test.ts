@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildDdzModel, buildDdzXml, buildEmployerReport, ddzFileName, easterSunday, holidays, missingSettings, normHours, payroll, reportedHours, type EmployerSettings, employerSettingsFromFile, employerSettingsToFile } from '../../src/lib/employerReport'
+import { buildDdzModel, buildDdzXml, buildEmployerReport, ddzFileName, easterSunday, holidays, missingSettings, normHours, payroll, reportedHours, type EmployerSettings, digitsOnly, employerSettingsFromFile, employerSettingsToFile } from '../../src/lib/employerReport'
 import { canSubmit, isChecked, isSubmitted, messagesOf, shapeOf, tokenMessage, validateEdsRequest } from '../../supabase/functions/eds/validate'
 
 const settings: EmployerSettings = {
@@ -157,6 +157,26 @@ describe('settings in a file', () => {
 
   it('takes numbers typed as text and leaves out what the file does not state', () => {
     expect(employerSettingsFromFile({ taxpayer_no: 40000000001, employee: { gross: '1600,50', dependants: '2' } })).toEqual({ taxpayerNo: '40000000001', gross: 1600.5, dependants: 2 })
+  })
+
+  it('takes the personal code and the company number without dash, spaces or prefix', () => {
+    expect(digitsOnly('010101-12345')).toBe('01010112345')
+    expect(digitsOnly(' LV 4000 0000 001 ')).toBe('40000000001')
+    expect(digitsOnly(undefined)).toBe('')
+    expect(employerSettingsFromFile({ taxpayer_no: 'LV40000000001', employee: { personal_code: '010101-12345', gross: 1600 } })).toEqual({
+      taxpayerNo: '40000000001', personalCode: '01010112345', gross: 1600,
+    })
+  })
+
+  it('sends a personal code saved with its dash to EDS without it', () => {
+    const dashed = { ...own, personalCode: '010101-12345', taxpayerNo: '4000 0000 001' }
+    const report = buildEmployerReport({ month: '2026-11', trackedMinutes: 60 * 100, settings: dashed })
+    const xmlText = buildDdzXml(dashed, report)
+    expect(xmlText).toContain('<PersonasKods>01010112345</PersonasKods>')
+    expect(xmlText).toContain('<NmrKods>40000000001</NmrKods>')
+    expect(xmlText).not.toContain('010101-12345')
+    expect(JSON.stringify(buildDdzModel(dashed, report))).not.toContain('010101-12345')
+    expect(JSON.stringify(buildDdzModel(dashed, report))).toContain('"PersonasKods":"01010112345"')
   })
 
   it('says so when the file is about something else', () => {
