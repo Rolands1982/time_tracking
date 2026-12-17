@@ -45,6 +45,14 @@ export interface EmployerSettings {
 
 export const DEFAULT_ADMIN_HOURS = 5
 
+/**
+ * A personal code or registration number the way EDS takes it: the digits only. People write the personal code with
+ * its dash ("010101-12345") and the company number with spaces or the VAT prefix; EDS wants neither.
+ */
+export function digitsOnly(value: string | undefined): string {
+  return (value ?? '').replace(/\D/g, '')
+}
+
 // ---------------------------------------------------------------- payroll rules (amounts in cents)
 
 const NON_TAXABLE_MINIMUM: Record<number, number> = { 2025: 51000, 2026: 55000, 2027: 57000 }
@@ -227,11 +235,11 @@ export function employerSettingsFromFile(data: unknown): Partial<EmployerSetting
   const own = obj(obj(root.settings)?.employerReport) ?? obj(root.employerReport) ?? root
   const employee = obj(own.employee) ?? {}
   const out: Partial<EmployerSettings> = {
-    taxpayerNo: str(own.taxpayerNo ?? own.taxpayer_no),
+    taxpayerNo: digitsOnly(str(own.taxpayerNo ?? own.taxpayer_no)) || undefined,
     email: str(own.email),
     phone: str(own.phone),
     preparedBy: str(own.preparedBy ?? own.prepared_by),
-    personalCode: str(own.personalCode ?? employee.personal_code),
+    personalCode: digitsOnly(str(own.personalCode ?? employee.personal_code)) || undefined,
     employeeName: str(own.employeeName ?? employee.name),
     gross: num(own.gross ?? employee.gross),
     dependants: num(own.dependants ?? employee.dependants),
@@ -277,7 +285,7 @@ export function buildDdzXml(settings: EmployerSettings, report: EmployerReport):
   const { pay } = report
   const [year, month] = report.month.split('-')
   const row = [
-    `<PersonasKods>${xml(settings.personalCode)}</PersonasKods>`,
+    `<PersonasKods>${xml(digitsOnly(settings.personalCode))}</PersonasKods>`,
     `<VardsUzvards>${xml(settings.employeeName)}</VardsUzvards>`,
     `<Statuss>${xml(settings.status ?? 'DN')}</Statuss>`,
     `<Ienakumi>${money(pay.gross)}</Ienakumi>`,
@@ -299,7 +307,7 @@ export function buildDdzXml(settings: EmployerSettings, report: EmployerReport):
   const emptyTabs = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16].map((i) => `<Tab${i} />`)
   const body = [
     '<Precizejums>false</Precizejums>',
-    `<NmrKods>${xml(settings.taxpayerNo)}</NmrKods>`,
+    `<NmrKods>${xml(digitsOnly(settings.taxpayerNo))}</NmrKods>`,
     `<ParskGads>${year}</ParskGads>`,
     `<ParskMen>${month}</ParskMen>`,
     '<NeveiktKontroles>false</NeveiktKontroles>',
@@ -338,7 +346,7 @@ export function buildDdzModel(settings: EmployerSettings, report: EmployerReport
   const { pay } = report
   return {
     Precizejums: false,
-    NmrKods: settings.taxpayerNo,
+    NmrKods: digitsOnly(settings.taxpayerNo),
     ParskGads: Number(report.month.slice(0, 4)),
     ParskMen: report.month.slice(5, 7),
     NeveiktKontroles: false,
@@ -347,7 +355,7 @@ export function buildDdzModel(settings: EmployerSettings, report: EmployerReport
     Sagatavotajs: settings.preparedBy,
     Tabula1: [
       {
-        PersonasKods: settings.personalCode,
+        PersonasKods: digitsOnly(settings.personalCode),
         VardsUzvards: settings.employeeName,
         Statuss: settings.status ?? 'DN',
         Ienakumi: pay.gross,
