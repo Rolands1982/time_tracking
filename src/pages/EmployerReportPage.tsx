@@ -8,7 +8,19 @@ import { db, updateSettings } from '../db/schema'
 import type { TimeEntry } from '../db/types'
 import { downloadBlob } from '../lib/download'
 import { callEds, canSubmit, diagnoseEds, isSubmitted, messagesOf, type EdsDiagnosis, type EdsDocument } from '../lib/eds'
-import { buildDdzModel, buildDdzXml, buildEmployerReport, ddzFileName, DEFAULT_ADMIN_HOURS, missingSettings, type EmployerReport, type EmployerSettings } from '../lib/employerReport'
+import {
+  buildDdzModel,
+  buildDdzXml,
+  buildEmployerReport,
+  ddzFileName,
+  DEFAULT_ADMIN_HOURS,
+  EMPLOYER_SETTINGS_FILE,
+  employerSettingsFromFile,
+  employerSettingsToFile,
+  missingSettings,
+  type EmployerReport,
+  type EmployerSettings,
+} from '../lib/employerReport'
 import { addMonths, formatMoney, monthLabel, monthRange, todayIso } from '../lib/time'
 
 const EMPTY: EmployerSettings = { taxpayerNo: '', email: '', phone: '', preparedBy: '', personalCode: '', employeeName: '', gross: 0, dependants: 0, adminHours: DEFAULT_ADMIN_HOURS }
@@ -343,6 +355,33 @@ function SettingsCard({ value, open }: { value: EmployerSettings; open: boolean 
       <input value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} data-testid={`employer-${key}`} {...extra} />
     </label>
   )
+  // What a loaded file states beyond the fields of the form (tax book, pinned norms, documents already in EDS…).
+  const [loaded, setLoaded] = useState<Partial<EmployerSettings>>({})
+  const [fileKey, setFileKey] = useState(0)
+  const load = async (file: File | null) => {
+    setFileKey((k) => k + 1) // so the same file can be chosen again
+    if (!file) return
+    let found: Partial<EmployerSettings> | null = null
+    try {
+      found = employerSettingsFromFile(JSON.parse(await file.text()))
+    } catch {
+      found = null
+    }
+    if (!found) {
+      toast('This file holds no company and salary settings')
+      return
+    }
+    setLoaded(found)
+    setForm((f) => ({
+      ...f,
+      ...found,
+      gross: found.gross != null ? String(found.gross) : f.gross,
+      dependants: found.dependants != null ? String(found.dependants) : f.dependants,
+      adminHours: found.adminHours != null ? String(found.adminHours) : f.adminHours,
+    }))
+    toast('Loaded from the file: check the fields, then Save')
+  }
+  const saveToFile = () => downloadBlob(employerSettingsToFile(value), EMPLOYER_SETTINGS_FILE, 'application/json')
   const save = async () => {
     const gross = Number(form.gross.replace(',', '.'))
     if (!Number.isFinite(gross) || gross <= 0) {
@@ -351,7 +390,16 @@ function SettingsCard({ value, open }: { value: EmployerSettings; open: boolean 
     }
     await updateSettings({
       employerReport: {
+        ...loaded,
         ...value,
+        // Documents known on this device win over the file's; the file adds the months this device does not know.
+        documents: loaded.documents || value.documents ? { ...loaded.documents, ...value.documents } : undefined,
+        ...(loaded.taxBook != null ? { taxBook: loaded.taxBook } : {}),
+        ...(loaded.riskDuty != null ? { riskDuty: loaded.riskDuty } : {}),
+        ...(loaded.status ? { status: loaded.status } : {}),
+        ...(loaded.workType ? { workType: loaded.workType } : {}),
+        ...(loaded.extraHolidays ? { extraHolidays: loaded.extraHolidays } : {}),
+        ...(loaded.normHours ? { normHours: loaded.normHours } : {}),
         taxpayerNo: form.taxpayerNo.trim(),
         email: form.email.trim(),
         phone: form.phone.trim(),
@@ -372,7 +420,14 @@ function SettingsCard({ value, open }: { value: EmployerSettings; open: boolean 
         <h2 style={{ display: 'inline' }}>Company and salary</h2>
       </summary>
       <div className="card stack">
-        <p className="muted small">Kept on this device only (and in its backup file); enter them once on each device you file from.</p>
+        <p className="muted small">
+          Kept on this device only (and in its backup file): each device and browser you file from needs them once. Type them in, or load
+          them from a file saved on another device.
+        </p>
+        <label className="field">
+          <span>Load from a file (employer_report.json or a backup of this app)</span>
+          <input key={fileKey} type="file" accept="application/json,.json" onChange={(e) => void load(e.target.files?.[0] ?? null)} data-testid="employer-load" />
+        </label>
         <div className="grid-2">
           {text('taxpayerNo', 'Company registration number', { inputMode: 'numeric' })}
           {text('preparedBy', 'Prepared by (name, surname)')}
@@ -387,6 +442,14 @@ function SettingsCard({ value, open }: { value: EmployerSettings; open: boolean 
         <button className="btn primary" onClick={save} data-testid="employer-save">
           Save
         </button>
+        {missingSettings(value).length === 0 && (
+          <>
+            <button className="btn" onClick={saveToFile} data-testid="employer-save-file">
+              ⬇ Save to file
+            </button>
+            <p className="muted small">The file holds the personal code and the salary: keep it where only you can reach it.</p>
+          </>
+        )}
       </div>
     </details>
   )

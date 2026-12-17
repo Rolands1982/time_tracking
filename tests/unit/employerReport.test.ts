@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildDdzModel, buildDdzXml, buildEmployerReport, ddzFileName, easterSunday, holidays, missingSettings, normHours, payroll, reportedHours, type EmployerSettings } from '../../src/lib/employerReport'
+import { buildDdzModel, buildDdzXml, buildEmployerReport, ddzFileName, easterSunday, holidays, missingSettings, normHours, payroll, reportedHours, type EmployerSettings, employerSettingsFromFile, employerSettingsToFile } from '../../src/lib/employerReport'
 import { canSubmit, isChecked, isSubmitted, messagesOf, shapeOf, tokenMessage, validateEdsRequest } from '../../supabase/functions/eds/validate'
 
 const settings: EmployerSettings = {
@@ -127,5 +127,43 @@ describe('eds function requests', () => {
   it('signs the certificate token for the day in Latvia', () => {
     expect(tokenMessage('40000000001', new Date('2026-11-07T12:00:00Z'))).toBe('40000000001:2026.11.07')
     expect(tokenMessage('40000000001', new Date('2026-11-07T22:30:00Z'))).toBe('40000000001:2026.11.08') // already the 8th in Riga
+  })
+})
+
+describe('settings in a file', () => {
+  // Made-up company and person, as everywhere in these tests.
+  const own = {
+    taxpayerNo: '40000000001', email: 'office@example.lv', phone: '20000000', preparedBy: 'ANNA PARAUGA', personalCode: '01010112345',
+    employeeName: 'ANNA   PARAUGA', gross: 1600, dependants: 1, adminHours: 5, documents: { '2026-10': { id: 117000001, hours: 176, submitted: true } },
+  }
+
+  it('reads the file the finance app version used', () => {
+    const file = {
+      taxpayer_no: '40000000001', email: 'office@example.lv', phone: '20000000', prepared_by: 'ANNA PARAUGA',
+      employee: { personal_code: '01010112345', name: 'ANNA   PARAUGA', gross: 1600.0, dependants: 1, tax_book: true, status: 'DN', work_type: '1' },
+      admin_hours: 5, extra_holidays: ['2027-05-03', 'next week'], norm_hours: { '2027-01': 160, soon: 1 }, output_dir: 'C:/somewhere',
+    }
+    expect(employerSettingsFromFile(file)).toEqual({
+      taxpayerNo: '40000000001', email: 'office@example.lv', phone: '20000000', preparedBy: 'ANNA PARAUGA', personalCode: '01010112345',
+      employeeName: 'ANNA   PARAUGA', gross: 1600, dependants: 1, taxBook: true, status: 'DN', workType: '1', adminHours: 5,
+      extraHolidays: ['2027-05-03'], normHours: { '2027-01': 160 },
+    })
+  })
+
+  it('reads back what "Save to file" wrote, and the same settings out of a backup', () => {
+    expect(employerSettingsFromFile(JSON.parse(employerSettingsToFile(own)))).toEqual(own)
+    expect(employerSettingsFromFile({ app: 'time-tracking', version: 1, entries: [], settings: { id: 'app', defaultCurrency: 'EUR', employerReport: own } })).toEqual(own)
+  })
+
+  it('takes numbers typed as text and leaves out what the file does not state', () => {
+    expect(employerSettingsFromFile({ taxpayer_no: 40000000001, employee: { gross: '1600,50', dependants: '2' } })).toEqual({ taxpayerNo: '40000000001', gross: 1600.5, dependants: 2 })
+  })
+
+  it('says so when the file is about something else', () => {
+    expect(employerSettingsFromFile({ app: 'time-tracking', version: 1, entries: [], settings: { id: 'app', defaultCurrency: 'EUR' } })).toBeNull()
+    expect(employerSettingsFromFile({ email: 'someone@example.lv' })).toBeNull()
+    expect(employerSettingsFromFile([1, 2])).toBeNull()
+    expect(employerSettingsFromFile('text')).toBeNull()
+    expect(employerSettingsFromFile(null)).toBeNull()
   })
 })

@@ -113,7 +113,10 @@ Conventions that matter:
   (EDS document DokDDZv5) of the owner's company, one employee on a fixed gross salary. Hours =
   `min(round(tracked) + adminHours, norm)`; the norm (`normHours()`) is computed from the Latvian holiday rules and
   matches the published calendar; `payroll()` works in cents. Company, employee and salary data are personal: they
-  live in `settings.employerReport` on the device (never in code, tests or fixtures; settings do not sync). The
+  live in `settings.employerReport` on the device (never in code, tests or fixtures; settings do not sync). Each
+  device and browser needs them once: typed in, or loaded from a file (`employerSettingsFromFile()` reads the
+  file "Save to file" writes, a backup of the app, and the `employer_report.json` of the finance app's earlier
+  version of this report). The
   document goes out as an XML file (`buildDdzXml()`, the structure EDS exports) or through the `eds` Edge Function
   (`src/lib/eds.ts`; `buildDdzModel()` uses the API's field names), which holds the EDS API key as a secret. Sending
   creates and checks; submitting is a separate, confirmed step. The document number per month is remembered in the

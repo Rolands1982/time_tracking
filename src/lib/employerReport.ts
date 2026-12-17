@@ -205,6 +205,69 @@ export function missingSettings(s: Partial<EmployerSettings> | undefined): strin
   return need.filter(([k]) => !s?.[k]).map(([, label]) => label)
 }
 
+// ---------------------------------------------------------------- settings in a file
+
+const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v : typeof v === 'number' ? String(v) : undefined)
+const num = (v: unknown): number | undefined => {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v.replace(',', '.')) : Number.NaN
+  return Number.isFinite(n) ? n : undefined
+}
+const bool = (v: unknown): boolean | undefined => (typeof v === 'boolean' ? v : undefined)
+const obj = (v: unknown): Record<string, unknown> | undefined => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined)
+
+/**
+ * The settings held by a file, or null when it holds none. Three shapes are read: the file this app saves
+ * (`employerSettingsToFile`), a backup of the app (its `settings.employerReport`), and the `employer_report.json`
+ * of the personal finances app's earlier version of this report (snake_case, the employee in a block of its own).
+ * Only what the file states is returned; the caller keeps the rest.
+ */
+export function employerSettingsFromFile(data: unknown): Partial<EmployerSettings> | null {
+  const root = obj(data)
+  if (!root) return null
+  const own = obj(obj(root.settings)?.employerReport) ?? obj(root.employerReport) ?? root
+  const employee = obj(own.employee) ?? {}
+  const out: Partial<EmployerSettings> = {
+    taxpayerNo: str(own.taxpayerNo ?? own.taxpayer_no),
+    email: str(own.email),
+    phone: str(own.phone),
+    preparedBy: str(own.preparedBy ?? own.prepared_by),
+    personalCode: str(own.personalCode ?? employee.personal_code),
+    employeeName: str(own.employeeName ?? employee.name),
+    gross: num(own.gross ?? employee.gross),
+    dependants: num(own.dependants ?? employee.dependants),
+    taxBook: bool(own.taxBook ?? employee.tax_book),
+    riskDuty: bool(own.riskDuty ?? employee.risk_duty),
+    status: str(own.status ?? employee.status),
+    workType: str(own.workType ?? employee.work_type),
+    adminHours: num(own.adminHours ?? own.admin_hours),
+  }
+  const holidays = own.extraHolidays ?? own.extra_holidays
+  if (Array.isArray(holidays)) out.extraHolidays = holidays.filter((d): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d))
+  const norms = obj(own.normHours ?? own.norm_hours)
+  if (norms) out.normHours = Object.fromEntries(Object.entries(norms).flatMap(([k, v]) => (/^\d{4}-\d{2}$/.test(k) && num(v) != null ? [[k, num(v)!]] : [])))
+  const documents = obj(own.documents)
+  if (documents) {
+    out.documents = Object.fromEntries(
+      Object.entries(documents).flatMap(([k, v]) => {
+        const d = obj(v)
+        const id = num(d?.id)
+        const hours = num(d?.hours)
+        return /^\d{4}-\d{2}$/.test(k) && id != null && hours != null ? [[k, { id, hours, ...(d?.submitted === true ? { submitted: true } : {}) }]] : []
+      }),
+    )
+  }
+  for (const k of Object.keys(out) as (keyof EmployerSettings)[]) if (out[k] === undefined) delete out[k]
+  // A file about something else has none of the four things a report cannot do without.
+  return out.taxpayerNo || out.personalCode || out.employeeName || out.gross ? out : null
+}
+
+/** What "Save to file" writes: the settings as they are, to carry to another device or keep as a copy. */
+export function employerSettingsToFile(s: EmployerSettings): string {
+  return JSON.stringify({ app: 'time-tracking', employerReport: s }, null, 2)
+}
+
+export const EMPLOYER_SETTINGS_FILE = 'employer_report.json'
+
 const money = (n: number) => n.toFixed(2)
 const xml = (s: string | number) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 const nil = (tag: string) => `<${tag} xsi:nil="true" />`
