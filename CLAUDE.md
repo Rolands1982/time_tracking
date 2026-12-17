@@ -113,10 +113,14 @@ Conventions that matter:
   (EDS document DokDDZv5) of the owner's company, one employee on a fixed gross salary. Hours =
   `min(round(tracked) + adminHours, norm)`; the norm (`normHours()`) is computed from the Latvian holiday rules and
   matches the published calendar; `payroll()` works in cents. Company, employee and salary data are personal: they
-  live in `settings.employerReport` on the device (never in code, tests or fixtures; settings do not sync). Each
-  device and browser needs them once: typed in, or loaded from a file (`employerSettingsFromFile()` reads the
-  file "Save to file" writes, a backup of the app, and the `employer_report.json` of the finance app's earlier
-  version of this report). The
+  live in `settings.employerReport` (never in code, tests or fixtures). Unlike the other settings they follow the
+  owner to every signed-in device, at their request: one record per account in the cloud table `employer_settings`
+  (own row only), synced by `src/sync/employerSync.ts` when the screen opens and when they are saved, not by the
+  sync engine. The newer copy wins as a whole (`updatedAt`); the EDS documents are joined month by month, the
+  later note winning, and a deleted document stays as a `removed` note (`documentOf()` hides it) so the deletion
+  reaches the other devices. They can also be loaded from a file (`employerSettingsFromFile()` reads the file
+  "Save to file" writes, a backup of the app, and the `employer_report.json` of the finance app's earlier version
+  of this report). The
   document goes out as an XML file (`buildDdzXml()`, the structure EDS exports) or through the `eds` Edge Function
   (`src/lib/eds.ts`; `buildDdzModel()` uses the API's field names), which holds the EDS API key as a secret. Sending
   creates and checks; submitting is a separate, confirmed step. The document number per month is remembered in the

@@ -200,6 +200,20 @@ drop policy if exists "own bank credits" on public.bank_credits;
 create policy "own bank credits" on public.bank_credits for all to authenticated
   using (user_id = auth.uid()) with check (user_id = auth.uid());
 
+-- ------------------------------------------------------------------ employer's report settings
+-- The settings of the monthly employer's report (company, employee, salary, the EDS documents already created),
+-- one record per account, so every device the owner signs in on has them (src/sync/employerSync.ts). It holds a
+-- personal code and a salary: readable and writable only by its owner.
+create table if not exists public.employer_settings (
+  user_id    uuid primary key default auth.uid() references auth.users (id) on delete cascade,
+  data       jsonb not null,
+  updated_at timestamptz not null default now()
+);
+alter table public.employer_settings enable row level security;
+drop policy if exists "own employer settings" on public.employer_settings;
+create policy "own employer settings" on public.employer_settings for all to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+
 -- ------------------------------------------------------------------ other income
 -- Income that is not billed work (rent, investments, sales, benefits), so the app can show the whole income of a
 -- period. Synced like the entries; amounts in EUR.

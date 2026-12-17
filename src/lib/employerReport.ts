@@ -40,7 +40,29 @@ export interface EmployerSettings {
   /** Pinned norms, e.g. a year with moved working days: { "2027-01": 160 }. */
   normHours?: Record<string, number>
   /** The EDS document created for a month ("YYYY-MM"), so it is not created twice. */
-  documents?: Record<string, { id: number; hours: number; submitted?: boolean }>
+  documents?: Record<string, EmployerDocument>
+  /** When these settings were last changed on any device (ISO): the newer copy wins when devices sync them. */
+  updatedAt?: string
+}
+
+/** What a device knows about a month's document in EDS. */
+export interface EmployerDocument {
+  id: number
+  hours: number
+  submitted?: boolean
+  /**
+   * The document was deleted in EDS or forgotten here. The entry stays as a note of that, so the deletion reaches
+   * the owner's other devices instead of being undone by their older copy; screens treat it as no document.
+   */
+  removed?: boolean
+  /** When this was recorded (ISO): between devices the later note about a month wins. */
+  at?: string
+}
+
+/** The month's document a screen should show: none when it was deleted or forgotten. */
+export function documentOf(settings: Partial<EmployerSettings> | undefined, month: string): EmployerDocument | undefined {
+  const d = settings?.documents?.[month]
+  return d && !d.removed ? d : undefined
 }
 
 export const DEFAULT_ADMIN_HOURS = 5
@@ -260,7 +282,9 @@ export function employerSettingsFromFile(data: unknown): Partial<EmployerSetting
         const d = obj(v)
         const id = num(d?.id)
         const hours = num(d?.hours)
-        return /^\d{4}-\d{2}$/.test(k) && id != null && hours != null ? [[k, { id, hours, ...(d?.submitted === true ? { submitted: true } : {}) }]] : []
+        const at = str(d?.at)
+        const doc: EmployerDocument = { id: id ?? 0, hours: hours ?? 0, ...(d?.submitted === true ? { submitted: true } : {}), ...(d?.removed === true ? { removed: true } : {}), ...(at ? { at } : {}) }
+        return /^\d{4}-\d{2}$/.test(k) && id != null && hours != null ? [[k, doc]] : []
       }),
     )
   }

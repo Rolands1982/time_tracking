@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useToast } from '../components/toastContext'
@@ -15,6 +15,7 @@ import {
   ddzFileName,
   DEFAULT_ADMIN_HOURS,
   digitsOnly,
+  documentOf,
   EMPLOYER_SETTINGS_FILE,
   employerSettingsFromFile,
   employerSettingsToFile,
@@ -23,6 +24,10 @@ import {
   type EmployerSettings,
 } from '../lib/employerReport'
 import { addMonths, formatMoney, monthLabel, monthRange, todayIso } from '../lib/time'
+import { syncEmployerSettingsNow } from '../sync/employerSync'
+
+type CloudState = 'checking' | 'synced' | 'signed-out' | 'failed'
+const cloudStateOf = (r: Awaited<ReturnType<typeof syncEmployerSettingsNow>>): CloudState => (r.ok ? 'synced' : r.reason === 'signed-out' ? 'signed-out' : 'failed')
 
 const EMPTY: EmployerSettings = { taxpayerNo: '', email: '', phone: '', preparedBy: '', personalCode: '', employeeName: '', gross: 0, dependants: 0, adminHours: DEFAULT_ADMIN_HOURS }
 
@@ -49,6 +54,29 @@ export default function EmployerReportPage() {
 
   const employer = settings.employerReport
   const missing = missingSettings(employer)
+  // The settings live in the owner's account as well: fetch what another device saved, send what this one has.
+  const [cloud, setCloud] = useState<CloudState>('checking')
+  /**
+   * Store the settings on this device, dated, and send them to the owner's account so their other devices get them.
+   * The sending runs in the background and may fail (signed out, offline): the next visit to the screen catches up.
+   */
+  const saveEmployerSettings = async (next: EmployerSettings) => {
+    await updateSettings({ employerReport: { ...next, updatedAt: new Date().toISOString() } })
+    void syncEmployerSettingsNow().then((r) => setCloud(cloudStateOf(r)))
+  }
+  useEffect(() => {
+    let gone = false
+    void syncEmployerSettingsNow().then((r) => {
+      if (gone) return
+      setCloud(cloudStateOf(r))
+      if (r.ok && r.outcome === 'pulled') toast('Company and salary settings loaded from your account')
+    })
+    return () => {
+      gone = true
+    }
+    // Once, when the screen opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   const [hoursText, setHoursText] = useState<string | null>(null)
   const ownHours = hoursText != null && /^\d+$/.test(hoursText.trim()) ? Number(hoursText) : undefined
 
@@ -63,7 +91,7 @@ export default function EmployerReportPage() {
   const report = built.report
 
   // The EDS document of this month, remembered so it is never created twice.
-  const saved = employer?.documents?.[month]
+  const saved = documentOf(employer, month)
   const [doc, setDoc] = useState<EdsDocument | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
@@ -72,9 +100,12 @@ export default function EmployerReportPage() {
   const remember = async (entry: { id: number; hours: number; submitted?: boolean } | null) => {
     if (!employer) return
     const documents = { ...employer.documents }
-    if (entry) documents[month] = entry
-    else delete documents[month]
-    await updateSettings({ employerReport: { ...employer, documents } })
+    const at = new Date().toISOString()
+    const known = documents[month]
+    if (entry) documents[month] = { ...entry, at }
+    // Kept as a note that it is gone, so the owner's other devices drop it too.
+    else if (known) documents[month] = { id: known.id, hours: known.hours, removed: true, at }
+    await saveEmployerSettings({ ...employer, documents })
   }
 
   const run = async (name: string, action: () => Promise<void>) => {
@@ -337,12 +368,12 @@ export default function EmployerReportPage() {
         </div>
       )}
 
-      <SettingsCard key={employer ? 'set' : 'new'} value={employer ?? EMPTY} open={missing.length > 0} />
+      <SettingsCard key={employer?.updatedAt ?? (employer ? 'set' : 'new')} value={employer ?? EMPTY} open={missing.length > 0} cloud={cloud} persist={saveEmployerSettings} />
     </>
   )
 }
 
-function SettingsCard({ value, open }: { value: EmployerSettings; open: boolean }) {
+function SettingsCard({ value, open, cloud, persist }: { value: EmployerSettings; open: boolean; cloud: CloudState; persist: (next: EmployerSettings) => Promise<void> }) {
   const toast = useToast()
   const [form, setForm] = useState({
     ...value,
@@ -389,8 +420,7 @@ function SettingsCard({ value, open }: { value: EmployerSettings; open: boolean 
       toast('Enter the gross salary')
       return
     }
-    await updateSettings({
-      employerReport: {
+    await persist({
         ...loaded,
         ...value,
         // Documents known on this device win over the file's; the file adds the months this device does not know.
@@ -412,7 +442,6 @@ function SettingsCard({ value, open }: { value: EmployerSettings; open: boolean 
         gross,
         dependants: Math.max(0, Math.round(Number(form.dependants) || 0)),
         adminHours: Math.max(0, Math.round(Number(form.adminHours) || 0)),
-      },
     })
     // Show what was stored, so a dash that was typed is seen to be gone.
     setForm((f) => ({ ...f, personalCode: digitsOnly(f.personalCode), taxpayerNo: digitsOnly(f.taxpayerNo) }))
@@ -424,9 +453,15 @@ function SettingsCard({ value, open }: { value: EmployerSettings; open: boolean 
         <h2 style={{ display: 'inline' }}>Company and salary</h2>
       </summary>
       <div className="card stack">
-        <p className="muted small">
-          Kept on this device only (and in its backup file): each device and browser you file from needs them once. Type them in, or load
-          them from a file saved on another device.
+        <p className="muted small" data-testid="employer-cloud">
+          {cloud === 'synced'
+            ? 'Kept in your account: every device you are signed in on gets them when this screen opens.'
+            : cloud === 'signed-out'
+              ? 'Kept on this device only while you are signed out of cloud sync. Sign in on the Data screen and they follow you to your other devices.'
+              : cloud === 'failed'
+                ? 'Kept on this device; they could not be synced with your account just now and will be the next time this screen opens.'
+                : 'Checking your account for these settings…'}{' '}
+          They can also be loaded from a file.
         </p>
         <label className="field">
           <span>Load from a file (employer_report.json or a backup of this app)</span>
